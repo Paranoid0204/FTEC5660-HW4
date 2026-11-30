@@ -13,6 +13,7 @@ import csv
 import json
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -107,7 +108,16 @@ def retrieve_no_abstain(index, question):
     return [chunks[i] for i in ranked[:5]]
 
 
-def evaluate(name: str, corpus, questions, gt, docs, tables, variant: dict) -> dict:
+def answer_all(questions, retrieved, generator: str) -> dict:
+    qids = list(questions)
+    if generator == "proxy":
+        return {qid: proxy_reader.answer(questions[qid], retrieved[qid]) for qid in qids}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        answers = list(pool.map(lambda qid: hw4.generate(questions[qid], retrieved[qid]), qids))
+    return dict(zip(qids, answers))
+
+
+def evaluate(name: str, corpus, questions, gt, docs, tables, variant: dict, generator: str = "proxy") -> dict:
     t0 = time.perf_counter()
     if variant["chunks"] == "naive":
         chunks_by_file = {}
@@ -156,7 +166,8 @@ def evaluate(name: str, corpus, questions, gt, docs, tables, variant: dict) -> d
     hits = sum(hw4.retrieval_hit(retrieved[q], gt[q]) for q in answerable) / len(answerable)
     kept = nonempty
     rejected = sum(not retrieved[q] for q in unanswerable) / len(unanswerable)
-    correct = sum(hw4.answer_correct(proxy_reader.answer(questions[q], retrieved[q]), gt[q]) for q in graded) / len(graded)
+    answers = answer_all(questions, retrieved, generator)
+    correct = sum(hw4.answer_correct(answers[q], gt[q]) for q in graded) / len(graded)
 
     def clip(x):
         return max(0.0, min(1.0, x))
@@ -188,6 +199,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-folder", default="public_test")
     parser.add_argument("--output", default="ablation_results.csv")
+    parser.add_argument("--generator", choices=("proxy", "llm"), default="proxy",
+                        help="proxy = deterministic reader (no key); llm = the fixed deepseek-v4-flash generator")
     args = parser.parse_args()
     folder = Path(args.data_folder)
     corpus = hw4.load_corpus(folder / "corpus")
@@ -216,7 +229,8 @@ def main() -> None:
                     parse=True, per_company=True, abstain=True,
                     description="+ abstention (unknown company, uncovered year, missing content term)")),
     ]
-    rows = [evaluate(name, corpus, questions, gt, docs, tables, cfg) for name, cfg in variants]
+    print(f"Task 4 answers from: {args.generator}")
+    rows = [evaluate(name, corpus, questions, gt, docs, tables, cfg, args.generator) for name, cfg in variants]
     with open(args.output, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()

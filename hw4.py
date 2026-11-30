@@ -290,6 +290,9 @@ def _document_metadata(soup, file_name: str) -> dict:
     blob = " ".join([title, h1] + h2)
 
     broker = soup.find("div", class_="broker")
+    broker_name = ""
+    if broker is not None:
+        broker_name = _squash(broker.get_text(" ", strip=True)).split("|")[0].strip()
     if broker is not None or re.search(r"\bequity research\b|\bresults review\b", blob, re.I):
         doc_type = "research_report"
     elif re.search(r"earnings (?:conference )?call|conference call", blob, re.I):
@@ -326,7 +329,8 @@ def _document_metadata(soup, file_name: str) -> dict:
 
     if year is None:
         year = 2025
-    return {"source": file_name, "company": name, "fiscal_year": int(year), "doc_type": doc_type}
+    return {"source": file_name, "company": name, "fiscal_year": int(year), "doc_type": doc_type,
+            "broker": broker_name}
 
 
 def _iter_blocks(soup):
@@ -390,16 +394,20 @@ def chunk_document(file_name: str, html: str) -> list[Document]:
     meta = _document_metadata(soup, file_name)
     _register_company(meta["company"])
 
-    broker = soup.find("div", class_="broker")
-    if broker is not None:
-        _register_broker(_squash(broker.get_text(" ", strip=True)).split("|")[0])
+    if meta.get("broker"):
+        _register_broker(meta["broker"])
     full_text = soup.get_text(" ", strip=True)
     for m in re.finditer(r"\b([A-Z][A-Za-z&.'\-]*(?:\s+[A-Z][A-Za-z&.'\-]*){0,3})\s+(?:LLP|LLC)\b", full_text):
         _register_auditor(m.group(1))
 
     def header(section: str) -> str:
         kind = meta["doc_type"].replace("_", " ").title()
-        line = f"{meta['company']} | {kind} FY{meta['fiscal_year']} | {file_name}"
+        line = f"{meta['company']} | {kind} FY{meta['fiscal_year']}"
+        if meta.get("broker"):
+            # The broker is the author of a research report; naming it in every header lets the
+            # generator verify "which broker" questions without a separate broker-line chunk.
+            line += f" | Broker: {meta['broker']}"
+        line += f" | {file_name}"
         if section:
             line += f" | {section}"
         return line
